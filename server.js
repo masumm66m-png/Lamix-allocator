@@ -273,7 +273,7 @@ const RATE_TTL_MS = Number(process.env.RATE_TTL_MS || 30 * 60 * 1000);
 const rateCache = new Map(); // norm(name) -> { name, rate, perNum, ts }
 function cacheRows(rows) {
   for (const r of rows) {
-    if (r && r.name) rateCache.set(norm(r.name), { name: r.name, rate: r.rate, perNum: r.perNum, ts: Date.now() });
+    if (r && r.name) rateCache.set(norm(r.name), { name: r.name, rate: r.rate, perNum: r.perNum, memo: r.memo, ts: Date.now() });
   }
   if (rateCache.size > 5000) rateCache.clear();
 }
@@ -466,7 +466,7 @@ app.post("/rates", auth, async (req, res) => {
     const todo = [];
     for (const n of names) {
       const c = rateCache.get(norm(n));
-      if (c && Date.now() - c.ts < RATE_TTL_MS) rates[n] = { rate: c.rate, perNum: c.perNum };
+      if (c && Date.now() - c.ts < RATE_TTL_MS) rates[n] = { rate: c.rate, perNum: c.perNum, memo: c.memo };
       else todo.push(n);
     }
     if (todo.length) {
@@ -477,7 +477,7 @@ app.post("/rates", auth, async (req, res) => {
             const rows = await searchRanges(p, n);
             const exact = rows.filter((r) => norm(r.name) === norm(n));
             const hit = exact.length === 1 ? exact[0] : rows.length === 1 ? rows[0] : null;
-            if (hit) rates[n] = { rate: hit.rate, perNum: hit.perNum };
+            if (hit) rates[n] = { rate: hit.rate, perNum: hit.perNum, memo: hit.memo };
           } catch (e) {
             if (e && e.message === "SESSION_EXPIRED") throw e;
             console.error("[rates]", n, e && e.message);
