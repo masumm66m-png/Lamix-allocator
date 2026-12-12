@@ -13,6 +13,8 @@ const PASSWORD = process.env.LAMIX_PASSWORD;
 const API_SECRET = process.env.API_SECRET;
 const KEEPALIVE_MS = Number(process.env.KEEPALIVE_MS || 600000);
 const MAX_PER_REQUEST = Number(process.env.MAX_PER_REQUEST || 1000);
+// Which plan column's rate to report (the column header on the ranges page, e.g. "7/1").
+const RATE_PLAN = (process.env.LAMIX_RATE_PLAN || "7/1").trim();
 
 if (!USERNAME || !PASSWORD) console.error("[startup] Missing LAMIX_USERNAME or LAMIX_PASSWORD.");
 if (!API_SECRET) console.error("[startup] Missing API_SECRET. Requests will be rejected.");
@@ -176,11 +178,28 @@ async function resetAll() {
 
 // Reads the visible rows of the ranges table.
 async function readRows(p) {
-  return p.evaluate(() => {
+  const rows = await p.evaluate((plan) => {
     const tables = Array.from(document.querySelectorAll("table"));
     for (const t of tables) {
       const head = (t.querySelector("thead") || t.rows[0] || {}).innerText || "";
       if (!/name/i.test(head) || !/prefix/i.test(head)) continue;
+      // Find columns by their header text, so the order of columns does not matter.
+      const headRow = t.querySelector("thead tr") || t.rows[0];
+      const ths = headRow
+        ? Array.from(headRow.children).map((h) => (h.textContent || "").replace(/\s+/g, " ").trim())
+        : [];
+      const find = (re) => ths.findIndex((h) => re.test(h));
+      let iName = find(/name/i);
+      let iPrefix = find(/prefix/i);
+      let iTest = find(/test/i);
+      const iMemo = find(/memo/i);
+      if (iName < 0) iName = 0;
+      if (iPrefix < 0) iPrefix = 1;
+      if (iTest < 0) iTest = 2;
+      const squash = (x) => String(x).replace(/\s+/g, "");
+      let iRate = plan ? ths.findIndex((h) => squash(h) === squash(plan)) : -1;
+      if (iRate < 0) iRate = ths.findIndex((h) => /^\d+\s*\/\s*\d+$/.test(h)); // first plan column
+      const cell = (c, i) => (i >= 0 && c[i] ? c[i].innerText.trim() : "");
       const rows = t.querySelectorAll("tbody tr").length
         ? Array.from(t.querySelectorAll("tbody tr"))
         : Array.from(t.rows).slice(1);
@@ -188,9 +207,11 @@ async function readRows(p) {
         .map((r) => {
           const c = r.querySelectorAll("td");
           return {
-            name: c[0] ? c[0].innerText.trim() : "",
-            prefix: c[1] ? c[1].innerText.trim() : "",
-            testNumber: c[2] ? c[2].innerText.trim() : "",
+            name: cell(c, iName),
+            prefix: cell(c, iPrefix),
+            testNumber: cell(c, iTest),
+            rate: cell(c, iRate),
+            memo: cell(c, iMemo),
             hasRequest: !!Array.from(r.querySelectorAll("button, a")).find((b) =>
               /request/i.test(b.innerText)
             ),
@@ -199,6 +220,11 @@ async function readRows(p) {
         .filter((r) => r.name && !/loading|no (data|matching|records)/i.test(r.name));
     }
     return [];
+  }, RATE_PLAN);
+  // "10 per num / 5K per H / 20k per SID" -> perNum = 10 (max SMS per number)
+  return rows.map((r) => {
+    const m = String(r.memo || "").match(/(\d[\d,]*)\s*(?:sms\s*)?per\s*num/i);
+    return { ...r, perNum: m ? Number(m[1].replace(/,/g, "")) : null };
   });
 }
 
@@ -349,7 +375,7 @@ async function allocate({ range, amount, plan, download }) {
   if (result.ok && download) result.numbers = await downloadNumbers(p, modal);
 
   await closeModal(p);
-  return { range: target.name, prefix: target.prefix, requested: amount, rangeLimitBefore: rangeLimit ? Number(rangeLimit.replace(/,/g, "")) : null, ...result };
+  return { range: target.name, prefix: target.prefix, rate: target.rate, memo: target.memo, perNum: target.perNum, requested: amount, rangeLimitBefore: rangeLimit ? Number(rangeLimit.replace(/,/g, "")) : null, ...result };
 }
 
 // ---------- queue ----------
