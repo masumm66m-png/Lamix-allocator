@@ -206,12 +206,20 @@ async function readRows(p) {
       return rows
         .map((r) => {
           const c = r.querySelectorAll("td");
+          const texts = Array.from(c).map((x) => (x.innerText || "").trim());
+          let memo = cell(c, iMemo);
+          if (!/per\s*num/i.test(memo)) memo = texts.find((t) => /per\s*num/i.test(t)) || memo;
+          let rate = cell(c, iRate);
+          if (!/\d/.test(rate)) {
+            const money = texts.filter((t) => /^\$\s*\d+(\.\d+)?$/.test(t));
+            if (money.length === 1) rate = money[0];
+          }
           return {
             name: cell(c, iName),
             prefix: cell(c, iPrefix),
             testNumber: cell(c, iTest),
-            rate: cell(c, iRate),
-            memo: cell(c, iMemo),
+            rate,
+            memo,
             hasRequest: !!Array.from(r.querySelectorAll("button, a")).find((b) =>
               /request/i.test(b.innerText)
             ),
@@ -406,6 +414,28 @@ function auth(req, res, next) {
 }
 
 app.get("/health", (req, res) => res.json({ ok: true, warm: !!(page && !page.isClosed()) }));
+
+// Debug: GET /debug?q=Malaysia&key=API_SECRET  -> what the scraper sees (headers, raw cells, parsed rows).
+app.get("/debug", async (req, res) => {
+  if (!API_SECRET || String(req.query.key || "") !== API_SECRET) return res.status(401).json({ error: "Unauthorized" });
+  const q = String(req.query.q || "").trim();
+  try {
+    const out = await enqueue(async () => {
+      const p = await ensurePage();
+      const rows = await searchRanges(p, q);
+      const raw = await p.evaluate(() =>
+        Array.from(document.querySelectorAll("table")).map((t) => ({
+          headers: Array.from((t.querySelector("thead tr") || t.rows[0] || { children: [] }).children).map((h) => (h.textContent || "").replace(/\s+/g, " ").trim()),
+          firstRows: Array.from(t.querySelectorAll("tbody tr")).slice(0, 2).map((r) => Array.from(r.querySelectorAll("td")).map((d) => (d.innerText || "").trim().slice(0, 80))),
+        }))
+      );
+      return { plan: RATE_PLAN, parsed: rows.slice(0, 3), tables: raw };
+    });
+    res.json(out);
+  } catch (err) {
+    res.status(502).json({ error: String((err && err.message) || err) });
+  }
+});
 
 // Search only: GET /ranges?q=Tanzania
 app.get("/ranges", auth, async (req, res) => {
