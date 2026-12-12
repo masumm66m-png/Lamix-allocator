@@ -247,7 +247,7 @@ async function searchRanges(p, q) {
     if (!loading) {
       if (json === last) {
         if (!stableSince) stableSince = Date.now();
-        if (Date.now() - stableSince > 400) return rows;
+        if (Date.now() - stableSince > 400) { cacheRows(rows); return rows; }
       } else {
         stableSince = 0;
         last = json;
@@ -259,6 +259,16 @@ async function searchRanges(p, q) {
 }
 
 const norm = (s) => String(s).replace(/\s+/g, " ").trim().toLowerCase();
+
+// Remembers each range's rate / per-number limit for a while, so bulk lookups stay fast.
+const RATE_TTL_MS = Number(process.env.RATE_TTL_MS || 30 * 60 * 1000);
+const rateCache = new Map(); // norm(name) -> { name, rate, perNum, ts }
+function cacheRows(rows) {
+  for (const r of rows) {
+    if (r && r.name) rateCache.set(norm(r.name), { name: r.name, rate: r.rate, perNum: r.perNum, ts: Date.now() });
+  }
+  if (rateCache.size > 5000) rateCache.clear();
+}
 
 // Opens the Request popup for the one matching range. Safe to retry (nothing is allocated yet).
 async function openRequestModal(p, rangeName) {
@@ -410,6 +420,46 @@ app.get("/ranges", auth, async (req, res) => {
     console.error("[ranges]", err);
     await resetAll();
     res.status(502).json({ error: "Failed to fetch from Lamix.", detail: String((err && err.message) || err) });
+  }
+});
+
+// Rates only: POST /rates  { "names": ["Malaysia Celcom LX 01Dec", ...] }
+// Returns { rates: { "<name>": { rate, perNum } } }. Names not found are left out.
+app.post("/rates", auth, async (req, res) => {
+  const names = (Array.isArray(req.body && req.body.names) ? req.body.names : [])
+    .map((n) => String(n || "").trim())
+    .filter(Boolean)
+    .slice(0, 40);
+  if (!names.length) return res.status(400).json({ error: "Missing 'names'." });
+  try {
+    const rates = {};
+    const todo = [];
+    for (const n of names) {
+      const c = rateCache.get(norm(n));
+      if (c && Date.now() - c.ts < RATE_TTL_MS) rates[n] = { rate: c.rate, perNum: c.perNum };
+      else todo.push(n);
+    }
+    if (todo.length) {
+      await enqueue(async () => {
+        const p = await ensurePage();
+        for (const n of todo) {
+          try {
+            const rows = await searchRanges(p, n);
+            const exact = rows.filter((r) => norm(r.name) === norm(n));
+            const hit = exact.length === 1 ? exact[0] : rows.length === 1 ? rows[0] : null;
+            if (hit) rates[n] = { rate: hit.rate, perNum: hit.perNum };
+          } catch (e) {
+            if (e && e.message === "SESSION_EXPIRED") throw e;
+            console.error("[rates]", n, e && e.message);
+          }
+        }
+      });
+    }
+    res.json({ count: Object.keys(rates).length, rates });
+  } catch (err) {
+    console.error("[rates]", err);
+    await resetAll();
+    res.status(502).json({ error: "Failed to fetch rates from Lamix.", detail: String((err && err.message) || err) });
   }
 });
 
