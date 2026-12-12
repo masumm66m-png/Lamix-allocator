@@ -186,7 +186,7 @@ async function readRows(p) {
       // Find columns by their header text, so the order of columns does not matter.
       const headRow = t.querySelector("thead tr") || t.rows[0];
       const ths = headRow
-        ? Array.from(headRow.children).map((h) => (h.textContent || "").replace(/\s+/g, " ").trim())
+        ? Array.from(headRow.children).map((h) => (h.textContent || "").replace(/[\u2190-\u21FF\u25B2\u25BC\u25B4\u25BE]/g, "").replace(/\s+/g, " ").trim())
         : [];
       const find = (re) => ths.findIndex((h) => re.test(h));
       let iName = find(/name/i);
